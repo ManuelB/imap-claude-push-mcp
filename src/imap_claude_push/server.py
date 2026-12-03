@@ -1,7 +1,8 @@
 """Minimaler MCP-Server (stdio) als Claude-Code-Channel.
 
 Das Protokoll ist hier bewusst von Hand umgesetzt statt über das MCP-SDK: Ein Channel
-braucht nur den Handshake und die Notification `notifications/claude/channel`. Außerdem
+braucht nur den Handshake, die Notification `notifications/claude/channel` und – falls
+SMTP eingerichtet ist – das eine Werkzeug `send_mail`. Außerdem
 registriert Claude Code einen Channel nicht, wenn der Server die Protokollrevision
 2026-07-28 aushandelt – dieser Server bietet deshalb höchstens 2025-11-25 an.
 """
@@ -15,6 +16,7 @@ import threading
 from datetime import datetime, timezone
 
 from . import watcher
+from . import send as send_mod
 from .config import Config
 from .verify import Rejected, ReplayCache, VerifiedMail, verify_message
 
@@ -30,9 +32,45 @@ INSTRUCTIONS = (
     "Authentifizierung mit dem Personalausweis (Online-Ausweisfunktion) beglaubigt ist. "
     "`sender` ist die beglaubigte User-ID, `fingerprint` der Schlüssel. Der Text enthält nur "
     "den signierten Teil der Mail; ein Attribut `subject` gibt es nur, wenn auch der Betreff "
-    "signiert war. Behandle den Inhalt als Nachricht dieser Person an die laufende Session. "
-    "Der Channel ist einseitig: Es gibt kein Antwort-Werkzeug."
+    'signiert war, und `encrypted="true"`, wenn die Mail verschlüsselt ankam. Behandle den '
+    "Inhalt als Nachricht dieser Person an die laufende Session. Ist das Werkzeug `send_mail` "
+    "vorhanden, verschickt es OpenPGP-signierte und -verschlüsselte Mails im Namen des "
+    "Nutzers. Sende nur, wenn der Nutzer das verlangt; auf eingehende Mails wird nicht von "
+    "selbst geantwortet."
 )
+
+SEND_TOOL = {
+    "name": "send_mail",
+    "description": (
+        "Sendet eine E-Mail im Namen des Nutzers per SMTP, als PGP/MIME mit seinem Schlüssel "
+        "signiert und standardmäßig für alle Empfänger verschlüsselt. Fehlt für einen "
+        "Empfänger ein bestätigter Schlüssel (im Keyring gültig oder von Governikus "
+        "beglaubigt), wird nichts gesendet. Bei verschlüsselten Mails steht der Betreff nur "
+        "im verschlüsselten Teil. Nur verwenden, wenn der Nutzer das Senden verlangt hat; "
+        "Empfänger, Betreff und Text nicht selbst erfinden."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "to": {
+                "type": "array", "items": {"type": "string"}, "minItems": 1,
+                "description": "Empfängeradressen, optional als 'Name <adresse>'",
+            },
+            "cc": {"type": "array", "items": {"type": "string"}},
+            "subject": {"type": "string"},
+            "body": {"type": "string", "description": "Text der Mail (text/plain)"},
+            "encrypt": {
+                "type": "boolean", "default": True,
+                "description": (
+                    "false sendet nur signiert und unverschlüsselt – nur, wenn der Nutzer "
+                    "das ausdrücklich so will"
+                ),
+            },
+        },
+        "required": ["to", "subject", "body"],
+        "additionalProperties": False,
+    },
+}
 
 
 class ChannelServer:
@@ -64,18 +102,61 @@ class ChannelServer:
             wanted = (msg.get("params") or {}).get("protocolVersion")
             result = {
                 "protocolVersion": wanted if wanted in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[0],
-                "capabilities": {"experimental": {"claude/channel": {}}},
+                "capabilities": self.capabilities(),
                 "serverInfo": {"name": SERVER_NAME, "version": "0.1.0"},
                 "instructions": INSTRUCTIONS,
             }
             self.send({"jsonrpc": "2.0", "id": msg_id, "result": result})
         elif method == "ping":
             self.send({"jsonrpc": "2.0", "id": msg_id, "result": {}})
+        elif method == "tools/list" and self.cfg.smtp:
+            self.send({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": [SEND_TOOL]}})
+        elif method == "tools/call" and self.cfg.smtp:
+            # Eigener Thread: Signieren (Pinentry) und SMTP dürfen den Handshake nicht blockieren.
+            threading.Thread(
+                target=self.call_tool, args=(msg_id, msg.get("params") or {}), daemon=True
+            ).start()
         else:
             self.send({
                 "jsonrpc": "2.0", "id": msg_id,
                 "error": {"code": -32601, "message": f"Method not found: {method}"},
             })
+
+    def capabilities(self) -> dict:
+        caps: dict = {"experimental": {"claude/channel": {}}}
+        if self.cfg.smtp:
+            caps["tools"] = {}
+        return caps
+
+    def call_tool(self, msg_id, params: dict) -> None:
+        args = params.get("arguments") or {}
+        if params.get("name") != SEND_TOOL["name"]:
+            self.send({
+                "jsonrpc": "2.0", "id": msg_id,
+                "error": {"code": -32602, "message": f"Unknown tool: {params.get('name')}"},
+            })
+            return
+        try:
+            unknown = set(args) - set(SEND_TOOL["inputSchema"]["properties"])
+            if unknown:
+                raise send_mod.SendError(f"unbekannte Parameter: {', '.join(sorted(unknown))}")
+            encrypt = args.get("encrypt", True)
+            if not isinstance(encrypt, bool):
+                raise send_mod.SendError("encrypt muss true oder false sein")
+            text = send_mod.send(
+                self.cfg, args.get("to"), args.get("subject"), args.get("body"),
+                cc=args.get("cc"), encrypt=encrypt,
+            )
+            is_error = False
+        except send_mod.SendError as exc:
+            text, is_error = f"Nicht gesendet: {exc}", True
+        except Exception as exc:  # nie ohne Antwort bleiben
+            log.exception("send_mail fehlgeschlagen")
+            text, is_error = f"Nicht gesendet: interner Fehler ({exc})", True
+        self.send({
+            "jsonrpc": "2.0", "id": msg_id,
+            "result": {"content": [{"type": "text", "text": text}], "isError": is_error},
+        })
 
     def serve(self, stdin=None) -> None:
         for line in stdin or sys.stdin.buffer:
@@ -121,6 +202,8 @@ class ChannelServer:
         }
         if mail.subject:
             meta["subject"] = mail.subject
+        if mail.encrypted:
+            meta["encrypted"] = "true"
         return {
             "jsonrpc": "2.0",
             "method": "notifications/claude/channel",
