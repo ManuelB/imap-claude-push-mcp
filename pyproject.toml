@@ -1,7 +1,7 @@
 [project]
 name = "imap-claude-push"
 version = "0.1.0"
-description = "Claude-Code-Channel: Governikus-beglaubigte, GPG-signierte Mails per IMAP IDLE in die Session"
+description = "Claude Code channel: Governikus-certified, GPG-signed mail pushed into the session via IMAP IDLE"
 readme = "README.md"
 authors = [
     { name = "Manuel Blechschmidt", email = "manuel.blechschmidt@service-health.de" }

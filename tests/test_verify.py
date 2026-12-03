@@ -1,4 +1,4 @@
-"""Tests mit einem Wegwerf-Keyring: ein nachgebauter "Governikus"-Schlüssel beglaubigt Alice."""
+"""Tests with a throwaway keyring: a stand-in "Governikus" key certifies Alice."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ BODY = (
     "Content-Type: text/plain; charset=utf-8\r\n"
     "Content-Transfer-Encoding: 8bit\r\n"
     "\r\n"
-    "Bitte führe die Tests aus.\r\n"
+    "Please run the tests, Zoë.\r\n"
 ).encode()
 
 
@@ -44,8 +44,8 @@ def keyring(tmp_path_factory):
     home = tmp_path_factory.mktemp("gnupg")
     home.chmod(0o700)
     keys = {
-        "gov": make_key(home, "Test Signaturservice <gov@example.org>"),
-        "alice": make_key(home, "Alice Beispiel <alice@example.org>"),
+        "gov": make_key(home, "Test Signature Service <gov@example.org>"),
+        "alice": make_key(home, "Alice Example <alice@example.org>"),
         "mallory": make_key(home, "Mallory <mallory@example.org>"),
     }
     gpg(home, "--yes", "-u", keys["gov"], "--quick-sign-key", keys["alice"])
@@ -64,7 +64,7 @@ def signed_mail(keyring, signer="alice", body=BODY, newline=b"\r\n"):
     sig = gpg(home, "-u", keys[signer], "--armor", "--detach-sign", data=body)
     raw = b"\r\n".join([
         b"From: Irgendwer <irgendwer@example.org>",
-        b"Subject: unsignierter Betreff",
+        b"Subject: unsigned subject",
         b'Content-Type: multipart/signed; micalg=pgp-sha512; protocol="application/pgp-signature"; boundary="BOUND"',
         b"",
         b"--BOUND",
@@ -82,9 +82,9 @@ def signed_mail(keyring, signer="alice", body=BODY, newline=b"\r\n"):
 def test_accepts_certified_sender(keyring):
     mail = verify_message(signed_mail(keyring), cfg_for(keyring))
     assert mail.fingerprint == keyring[1]["alice"]
-    assert mail.sender == "Alice Beispiel <alice@example.org>"
-    assert mail.text == "Bitte führe die Tests aus."
-    assert mail.subject is None  # der Betreff im äußeren Header ist nicht signiert
+    assert mail.sender == "Alice Example <alice@example.org>"
+    assert mail.text == "Please run the tests, Zoë."
+    assert mail.subject is None  # the subject in the outer header is not signed
 
 
 def test_accepts_bare_lf_line_endings(keyring):
@@ -92,26 +92,26 @@ def test_accepts_bare_lf_line_endings(keyring):
 
 
 def test_rejects_key_without_governikus_certification(keyring):
-    with pytest.raises(Rejected, match="Governikus-Beglaubigung"):
+    with pytest.raises(Rejected, match="Governikus certification"):
         verify_message(signed_mail(keyring, signer="mallory"), cfg_for(keyring))
 
 
 def test_rejects_key_not_on_allowlist(keyring):
     cfg = cfg_for(keyring, allowed_fingerprints=frozenset({keyring[1]["mallory"]}))
-    with pytest.raises(Rejected, match="Allowlist"):
+    with pytest.raises(Rejected, match="allowlist"):
         verify_message(signed_mail(keyring), cfg)
 
 
 def test_allow_any_governikus_key(keyring):
     cfg = cfg_for(keyring, allowed_fingerprints=frozenset(), allow_any_governikus_key=True)
     assert verify_message(signed_mail(keyring), cfg).text
-    with pytest.raises(Rejected, match="Governikus-Beglaubigung"):
+    with pytest.raises(Rejected, match="Governikus certification"):
         verify_message(signed_mail(keyring, signer="mallory"), cfg)
 
 
 def test_rejects_tampered_body(keyring):
-    raw = signed_mail(keyring).replace(b"Tests aus", b"Tests nicht aus")
-    with pytest.raises(Rejected, match="Signatur ungültig"):
+    raw = signed_mail(keyring).replace(b"run the tests", b"skip the tests")
+    with pytest.raises(Rejected, match="invalid signature"):
         verify_message(raw, cfg_for(keyring))
 
 
@@ -127,13 +127,13 @@ def test_rejects_unsigned_mail(keyring):
 
 def test_rejects_old_signature(keyring):
     raw = signed_mail(keyring)
-    with pytest.raises(Rejected, match="zu alt"):
+    with pytest.raises(Rejected, match="too old"):
         verify_message(raw, cfg_for(keyring), now=time.time() + 7200)
     assert verify_message(raw, cfg_for(keyring), now=time.time() + 7200, check_age=False)
 
 
 def test_rejects_revoked_certification(keyring, tmp_path):
-    """Eine von der Beglaubigungsstelle widerrufene Beglaubigung zählt nicht mehr."""
+    """A certification revoked by the certifying authority no longer counts."""
     home, keys = keyring
     carol = make_key(home, "Carol <carol@example.org>")
     gpg(home, "--yes", "-u", keys["gov"], "--quick-sign-key", carol)
@@ -141,16 +141,16 @@ def test_rejects_revoked_certification(keyring, tmp_path):
     cfg = cfg_for(keyring, allow_any_governikus_key=True)
     raw = signed_mail(keyring, signer="carol")
     assert verify_message(raw, cfg).sender.startswith("Carol")
-    time.sleep(1.1)  # der Widerruf muss einen späteren Zeitstempel tragen
+    time.sleep(1.1)  # the revocation must carry a later timestamp
     gpg(home, "--yes", "-u", keys["gov"], "--quick-revoke-sig", carol, keys["gov"])
-    with pytest.raises(Rejected, match="Governikus-Beglaubigung"):
+    with pytest.raises(Rejected, match="Governikus certification"):
         verify_message(raw, cfg)
 
 
 def test_replay_cache(tmp_path):
     path = tmp_path / "state" / "seen.json"
     assert ReplayCache(path, 3600).check_and_add("k")
-    assert not ReplayCache(path, 3600).check_and_add("k")  # übersteht Neustarts
+    assert not ReplayCache(path, 3600).check_and_add("k")  # survives restarts
     assert ReplayCache(path, 3600).check_and_add("k", now=time.time() + 10_000)
 
 
@@ -163,7 +163,7 @@ def test_server_handshake_and_delivery(keyring, tmp_path):
     server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     raw = signed_mail(keyring)
     server.on_message(7, raw)
-    server.on_message(8, raw)  # Wiedereinspielung
+    server.on_message(8, raw)  # replay
     server.on_message(9, signed_mail(keyring, signer="mallory"))
     init, unknown, *events = [json.loads(line) for line in out.getvalue().splitlines()]
 
@@ -172,6 +172,6 @@ def test_server_handshake_and_delivery(keyring, tmp_path):
     assert unknown["error"]["code"] == -32601
     assert len(events) == 1
     assert events[0]["method"] == "notifications/claude/channel"
-    assert events[0]["params"]["content"] == "Bitte führe die Tests aus."
+    assert events[0]["params"]["content"] == "Please run the tests, Zoë."
     assert events[0]["params"]["meta"]["fingerprint"] == keyring[1]["alice"]
     assert all(k.isidentifier() for k in events[0]["params"]["meta"])
