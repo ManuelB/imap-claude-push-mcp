@@ -56,11 +56,12 @@ def _verify(args) -> int:
 def _check() -> None:
     from .watcher import connect
 
-    cfg = config_mod.load()
-    client = connect(cfg.imap)
-    info = client.select_folder(cfg.imap.folder, readonly=True)
+    # Nur IMAP prüfen – die GPG-Allowlist ist dafür nicht nötig.
+    imap = config_mod.load_imap_config(config_mod.load_raw())
+    client = connect(imap)
+    info = client.select_folder(imap.folder, readonly=True)
     print(
-        f"Login ok. Ordner {cfg.imap.folder}: {info.get(b'EXISTS')} Mails, "
+        f"Login ok. Ordner {imap.folder}: {info.get(b'EXISTS')} Mails, "
         f"IDLE {'verfügbar' if client.has_capability('IDLE') else 'NICHT verfügbar (Polling)'}"
     )
     client.logout()

@@ -113,13 +113,12 @@ def load_raw(path: Path | None = None) -> dict:
         raise ConfigError(f"{path}: {exc}") from exc
 
 
-def load(path: Path | None = None) -> Config:
-    data = load_raw(path)
+def load_imap_config(data: dict) -> ImapConfig:
     i = dict(data.get("imap", {}))
     for key in ("host", "username"):
         if not i.get(key):
             raise ConfigError(f"[imap] {key} fehlt")
-    imap = ImapConfig(
+    return ImapConfig(
         host=i["host"],
         port=int(i.get("port", 993)),
         username=i["username"],
@@ -127,6 +126,11 @@ def load(path: Path | None = None) -> Config:
         folder=i.get("folder", "INBOX"),
         max_message_bytes=int(i.get("max_message_bytes", 2_000_000)),
     )
+
+
+def load(path: Path | None = None) -> Config:
+    data = load_raw(path)
+    imap = load_imap_config(data)
     return Config(
         imap=imap,
         gpg=load_gpg_config(data),
