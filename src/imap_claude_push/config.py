@@ -83,6 +83,17 @@ def load_gpg_config(data: dict) -> GpgConfig:
     return cfg
 
 
+def _host_env() -> dict[str, str]:
+    """Umgebung ohne die Variablen eines Snap-Pakets.
+
+    Ist uv als Snap installiert, erben alle Kindprozesse SNAP_NAME & Co. libsecret hält
+    sich dann selbst für eine Snap-Anwendung, fragt statt des Schlüsselbunds ein eigenes
+    Datei-Backend ab, und `secret-tool lookup` findet den Eintrag nicht (Exit 1, keine
+    Ausgabe).
+    """
+    return {k: v for k, v in os.environ.items() if k != "SNAP" and not k.startswith("SNAP_")}
+
+
 def _password(i: dict) -> str:
     if os.environ.get("IMAP_PASSWORD"):
         return os.environ["IMAP_PASSWORD"]
@@ -90,11 +101,17 @@ def _password(i: dict) -> str:
         try:
             proc = subprocess.run(
                 shlex.split(i["password_command"]),
-                capture_output=True, text=True, timeout=30, check=True,
+                capture_output=True, text=True, timeout=30, env=_host_env(),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise ConfigError(f"password_command fehlgeschlagen: {exc}") from exc
-        return proc.stdout.rstrip("\r\n")
+        password = proc.stdout.rstrip("\r\n")
+        if proc.returncode != 0 or not password:
+            detail = proc.stderr.strip() or "keine Ausgabe (Eintrag nicht gefunden?)"
+            raise ConfigError(
+                f"password_command fehlgeschlagen (Exit {proc.returncode}): {detail}"
+            )
+        return password
     if i.get("password"):
         return str(i["password"])
     raise ConfigError(
