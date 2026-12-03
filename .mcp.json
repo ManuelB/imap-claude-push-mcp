@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "imap-mail": {
+      "command": "uv",
+      "args": ["run", "imap-claude-push"]
+    }
+  }
+}

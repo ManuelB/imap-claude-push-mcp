@@ -1,0 +1,24 @@
+[project]
+name = "imap-claude-push"
+version = "0.1.0"
+description = "Claude-Code-Channel: Governikus-beglaubigte, GPG-signierte Mails per IMAP IDLE in die Session"
+readme = "README.md"
+authors = [
+    { name = "Manuel Blechschmidt", email = "manuel.blechschmidt@service-health.de" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "imapclient>=4.3.0",
+]
+
+[project.scripts]
+imap-claude-push = "imap_claude_push:main"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

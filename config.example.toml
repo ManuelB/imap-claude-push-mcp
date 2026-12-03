@@ -1,0 +1,27 @@
+# Nach ~/.config/imap-claude-push/config.toml kopieren (chmod 600).
+# Anderer Pfad: Umgebungsvariable IMAP_CLAUDE_PUSH_CONFIG setzen.
+
+[imap]
+host = "imap.example.org"
+port = 993                      # IMAPS (implizites TLS)
+username = "ich@example.org"
+folder = "INBOX"
+# Passwort: entweder Umgebungsvariable IMAP_PASSWORD oder ein Kommando, das es ausgibt.
+password_command = "secret-tool lookup service imap-claude-push"
+# max_message_bytes = 2000000   # größere Mails werden übersprungen
+
+[gpg]
+# Volle Fingerprints (Primärschlüssel) der Absender, die in die Session schreiben dürfen.
+# Die Schlüssel müssen im Keyring liegen und von Governikus beglaubigt sein.
+allowed_fingerprints = [
+  # "0123 4567 89AB CDEF 0123  4567 89AB CDEF 0123 4567",
+]
+# true = JEDE Person mit Governikus-beglaubigtem Schlüssel im Keyring darf Nachrichten
+# einspeisen. Die Beglaubigung belegt nur die Identität, nicht die Vertrauenswürdigkeit.
+allow_any_governikus_key = false
+# Ältere Signaturen werden verworfen (Schutz gegen Wiedereinspielen).
+max_signature_age_seconds = 3600
+# homedir = "~/.gnupg"          # Standard: der normale GnuPG-Keyring
+# governikus_fingerprint = "864E8B951ECFC04AF2BB233E5E5CCCB4A4BF43D7"
+
+# max_content_chars = 20000     # längere Texte werden gekürzt
