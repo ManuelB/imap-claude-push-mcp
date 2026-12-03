@@ -2,14 +2,15 @@
 
 Eine Mail wird nur akzeptiert, wenn
 
-1. sie eine PGP/MIME-Signatur (multipart/signed, RFC 3156) trägt, die gpg als gültig bestätigt,
+1. sie eine PGP/MIME-Signatur (multipart/signed, RFC 3156) trägt, die gpg als gültig bestätigt –
+   oder verschlüsselt ist (multipart/encrypted) und nach dem Entschlüsseln eine solche trägt,
 2. der signierende Schlüssel auf mindestens einer gültigen User-ID eine gültige, nicht
    widerrufene Beglaubigung des Governikus-Schlüssels (voller Fingerprint) besitzt,
 3. der Schlüssel auf der Allowlist steht (außer allow_any_governikus_key),
 4. die Signatur frisch genug ist (Schutz gegen Wiedereinspielen alter Mails).
 
-Weitergegeben wird ausschließlich der signierte Teil der Mail. Header wie Subject oder From
-sind nicht signiert und werden deshalb verworfen.
+Weitergegeben wird ausschließlich der signierte Teil der Mail. Die äußeren Header wie Subject
+oder From sind nicht signiert und werden deshalb verworfen.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ class VerifiedMail:
     text: str
     attachments: list[str]
     replay_key: str
+    encrypted: bool = False  # kam als multipart/encrypted an
 
 
 # --------------------------------------------------------------------------- MIME
@@ -139,24 +141,36 @@ def extract_content(signed: bytes) -> tuple[str | None, str, list[str]]:
     attachments = []
     if msg.is_multipart():
         attachments = [p.get_filename() or p.get_content_type() for p in msg.iter_attachments()]
-    return subject, text.strip(), attachments
+    return subject, text.replace("\r\n", "\n").strip(), attachments
 
 
 # ---------------------------------------------------------------------------- gpg
 
 
-def _gpg(cfg: GpgConfig, args: list[str]) -> subprocess.CompletedProcess:
+def _gpg(
+    cfg: GpgConfig, args: list[str], data: bytes | None = None, timeout: int = 60
+) -> subprocess.CompletedProcess:
     cmd = [cfg.binary, "--batch", "--no-tty", "--no-auto-key-retrieve"]
     if cfg.homedir:
         cmd += ["--homedir", cfg.homedir]
     env = dict(os.environ, LC_ALL="C")
     try:
-        return subprocess.run(cmd + args, capture_output=True, timeout=60, env=env)
+        return subprocess.run(
+            cmd + args, input=data, capture_output=True, timeout=timeout, env=env
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         raise Rejected(f"gpg konnte nicht ausgeführt werden: {exc}") from exc
 
 
 _BAD_STATUS = {"BADSIG", "ERRSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "NO_PUBKEY"}
+
+
+def _status(proc: subprocess.CompletedProcess) -> list[list[str]]:
+    return [
+        line.split()[1:]
+        for line in proc.stdout.decode("utf-8", "replace").splitlines()
+        if line.startswith("[GNUPG:] ") and len(line.split()) > 1
+    ]
 
 
 def check_signature(cfg: GpgConfig, signed: bytes, signature: bytes) -> tuple[str, int]:
@@ -166,18 +180,17 @@ def check_signature(cfg: GpgConfig, signed: bytes, signature: bytes) -> tuple[st
         data_file.write_bytes(signed)
         sig_file.write_bytes(signature)
         proc = _gpg(cfg, ["--status-fd", "1", "--verify", str(sig_file), str(data_file)])
+    return _valid_signature(_status(proc), proc.returncode)
 
-    status = [
-        line.split()[1:]
-        for line in proc.stdout.decode("utf-8", "replace").splitlines()
-        if line.startswith("[GNUPG:] ")
-    ]
-    keywords = [s[0] for s in status if s]
+
+def _valid_signature(status: list[list[str]], returncode: int) -> tuple[str, int]:
+    """Wertet die gpg-Statuszeilen aus. Liefert (Primär-Fingerprint, Signaturzeit)."""
+    keywords = [s[0] for s in status]
     bad = _BAD_STATUS.intersection(keywords)
     if bad:
         raise Rejected(f"Signatur ungültig ({', '.join(sorted(bad))})")
-    valid = [s for s in status if s and s[0] == "VALIDSIG"]
-    if proc.returncode != 0 or "GOODSIG" not in keywords or len(valid) != 1:
+    valid = [s for s in status if s[0] == "VALIDSIG"]
+    if returncode != 0 or "GOODSIG" not in keywords or len(valid) != 1:
         raise Rejected("keine eindeutige gültige Signatur")
     args = valid[0][1:]
     if len(args) < 10:
@@ -187,6 +200,49 @@ def check_signature(cfg: GpgConfig, signed: bytes, signature: bytes) -> tuple[st
     except ValueError as exc:
         raise Rejected("unerwarteter Zeitstempel in der Signatur") from exc
     return args[9].upper(), signed_at
+
+
+def split_encrypted(raw: bytes) -> bytes | None:
+    """Liefert den OpenPGP-Chiffretext einer PGP/MIME-Mail, None bei unverschlüsselten Mails."""
+    head = email.message_from_bytes(raw, policy=email.policy.default)
+    if head.get_content_type() != "multipart/encrypted":
+        return None
+    if (head.get_param("protocol") or "").lower() != "application/pgp-encrypted":
+        raise Rejected("multipart/encrypted, aber nicht OpenPGP")
+    parts = list(head.iter_parts())
+    if len(parts) != 2 or parts[0].get_content_type() != "application/pgp-encrypted":
+        raise Rejected("multipart/encrypted muss aus Versions- und Datenteil bestehen")
+    ciphertext = parts[1].get_payload(decode=True)
+    if not ciphertext:
+        raise Rejected("leerer verschlüsselter Teil")
+    return ciphertext
+
+
+def decrypt(cfg: GpgConfig, ciphertext: bytes) -> tuple[bytes, tuple[str, int] | None]:
+    """Entschlüsselt. Liefert (Klartext, Signatur der OpenPGP-Nachricht oder None).
+
+    Eine ungültige Signatur führt zur Ablehnung; None heißt, dass die OpenPGP-Nachricht
+    selbst keine Signatur trägt (der Klartext kann dann noch multipart/signed sein).
+    """
+    with tempfile.TemporaryDirectory(prefix="imap-claude-push-") as tmp:
+        in_file, out_file = Path(tmp, "in"), Path(tmp, "out")
+        in_file.write_bytes(ciphertext)
+        proc = _gpg(
+            cfg, ["--status-fd", "1", "--output", str(out_file), "--decrypt", str(in_file)],
+            timeout=120,
+        )
+        plaintext = out_file.read_bytes() if out_file.exists() else b""
+    status = _status(proc)
+    keywords = [s[0] for s in status]
+    if "DECRYPTION_OKAY" not in keywords:
+        reason = "kein passender privater Schlüssel" if "NO_SECKEY" in keywords else (
+            proc.stderr.decode("utf-8", "replace").strip().splitlines() or ["unbekannter Fehler"]
+        )[-1]
+        raise Rejected(f"Entschlüsselung fehlgeschlagen: {reason}")
+    signed = any(k in keywords for k in ("VALIDSIG", "GOODSIG", "NEWSIG")) or bool(
+        _BAD_STATUS.intersection(keywords)
+    )
+    return plaintext, _valid_signature(status, proc.returncode) if signed else None
 
 
 def _unescape(value: str) -> str:
@@ -244,8 +300,22 @@ def verify_message(
     raw: bytes, cfg: GpgConfig, *, now: float | None = None, check_age: bool = True
 ) -> VerifiedMail:
     now = time.time() if now is None else now
-    signed, signature = split_signed(raw)
-    fingerprint, signed_at = check_signature(cfg, signed, signature)
+    ciphertext = split_encrypted(raw)
+    if ciphertext is None:
+        signed, signature = split_signed(raw)
+        fingerprint, signed_at = check_signature(cfg, signed, signature)
+    else:
+        if not cfg.decrypt:
+            raise Rejected("verschlüsselte Mail, Entschlüsselung ist abgeschaltet")
+        signed, result = decrypt(cfg, ciphertext)
+        if result is None:
+            # Erst signiert, dann verschlüsselt: der Klartext ist selbst multipart/signed.
+            try:
+                signed, signature = split_signed(signed)
+            except Rejected as exc:
+                raise Rejected(f"verschlüsselt, aber nicht signiert ({exc})") from exc
+            result = check_signature(cfg, signed, signature)
+        fingerprint, signed_at = result
 
     if fingerprint == cfg.governikus_fingerprint:
         raise Rejected("vom Governikus-Schlüssel selbst signiert")
@@ -265,7 +335,10 @@ def verify_message(
     replay_key = hashlib.sha256(
         fingerprint.encode() + b"\0" + str(signed_at).encode() + b"\0" + signed
     ).hexdigest()
-    return VerifiedMail(fingerprint, uids[0], signed_at, subject, text, attachments, replay_key)
+    return VerifiedMail(
+        fingerprint, uids[0], signed_at, subject, text, attachments, replay_key,
+        encrypted=ciphertext is not None,
+    )
 
 
 class ReplayCache:

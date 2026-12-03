@@ -21,7 +21,24 @@ allowed_fingerprints = [
 allow_any_governikus_key = false
 # Ältere Signaturen werden verworfen (Schutz gegen Wiedereinspielen).
 max_signature_age_seconds = 3600
+# false = verschlüsselte Mails ungelesen verwerfen. Zum Entschlüsseln braucht der Server
+# den privaten Schlüssel; der gpg-agent fragt ggf. per Pinentry nach der Passphrase.
+# decrypt = true
+# Eigener Schlüssel für ausgehende Mails. Standard: der private Schlüssel zur From-Adresse.
+# signing_key = "0123 4567 89AB CDEF 0123  4567 89AB CDEF 0123 4567"
+# Verschlüsselt wird nur für Schlüssel, die im Keyring gültig oder von Governikus
+# beglaubigt sind. true = auch ungeprüfte Schlüssel verwenden (nicht empfohlen).
+# allow_unverified_recipient_keys = false
 # homedir = "~/.gnupg"          # Standard: der normale GnuPG-Keyring
 # governikus_fingerprint = "864E8B951ECFC04AF2BB233E5E5CCCB4A4BF43D7"
 
 # max_content_chars = 20000     # längere Texte werden gekürzt
+
+# Optional: ausgehende Mails. Ohne diesen Abschnitt gibt es das Werkzeug send_mail nicht.
+# [smtp]
+# host = "smtp.example.org"
+# port = 465                    # 465 = implizites TLS, sonst STARTTLS
+# from = "Erika Mustermann <ich@example.org>"
+# username = "ich@example.org"  # Standard: wie [imap]
+# password_command = "..."      # Standard: das IMAP-Passwort
+# sent_folder = "Sent"          # Kopie per IMAP ablegen

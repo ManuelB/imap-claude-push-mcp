@@ -36,6 +36,9 @@ class GpgConfig:
     allowed_fingerprints: frozenset[str] = frozenset()
     allow_any_governikus_key: bool = False
     max_signature_age_seconds: int = 3600
+    decrypt: bool = True  # verschlüsselte Mails (multipart/encrypted) entschlüsseln
+    signing_key: str | None = None  # eigener Schlüssel für ausgehende Mails
+    allow_unverified_recipient_keys: bool = False
 
 
 @dataclass
@@ -49,9 +52,21 @@ class ImapConfig:
 
 
 @dataclass
+class SmtpConfig:
+    host: str = ""
+    port: int = 465
+    username: str = ""
+    password: str = field(default="", repr=False)
+    sender: str = ""  # From-Adresse, optional mit Namen: "Erika <erika@example.org>"
+    starttls: bool = False  # False = implizites TLS (Port 465)
+    sent_folder: str | None = None  # Kopie per IMAP hier ablegen
+
+
+@dataclass
 class Config:
     imap: ImapConfig
     gpg: GpgConfig
+    smtp: SmtpConfig | None = None
     max_content_chars: int = 20_000
     state_path: Path = DEFAULT_STATE_PATH
 
@@ -73,6 +88,9 @@ def load_gpg_config(data: dict) -> GpgConfig:
         ),
         allow_any_governikus_key=bool(g.get("allow_any_governikus_key", False)),
         max_signature_age_seconds=int(g.get("max_signature_age_seconds", 3600)),
+        decrypt=bool(g.get("decrypt", True)),
+        signing_key=normalize_fingerprint(g["signing_key"]) if g.get("signing_key") else None,
+        allow_unverified_recipient_keys=bool(g.get("allow_unverified_recipient_keys", False)),
     )
     if not cfg.allowed_fingerprints and not cfg.allow_any_governikus_key:
         raise ConfigError(
@@ -94,9 +112,9 @@ def _host_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k != "SNAP" and not k.startswith("SNAP_")}
 
 
-def _password(i: dict) -> str:
-    if os.environ.get("IMAP_PASSWORD"):
-        return os.environ["IMAP_PASSWORD"]
+def _password(i: dict, env_name: str = "IMAP_PASSWORD") -> str:
+    if os.environ.get(env_name):
+        return os.environ[env_name]
     if i.get("password_command"):
         try:
             proc = subprocess.run(
@@ -115,7 +133,7 @@ def _password(i: dict) -> str:
     if i.get("password"):
         return str(i["password"])
     raise ConfigError(
-        "Kein IMAP-Passwort: IMAP_PASSWORD setzen oder [imap] password_command konfigurieren."
+        f"Kein Passwort: {env_name} setzen oder password_command konfigurieren."
     )
 
 
@@ -145,12 +163,37 @@ def load_imap_config(data: dict) -> ImapConfig:
     )
 
 
+def load_smtp_config(data: dict, imap: ImapConfig) -> SmtpConfig | None:
+    """[smtp] ist optional; ohne den Abschnitt gibt es kein Werkzeug zum Senden."""
+    if "smtp" not in data:
+        return None
+    s = dict(data["smtp"])
+    for key in ("host", "from"):
+        if not s.get(key):
+            raise ConfigError(f"[smtp] {key} fehlt")
+    port = int(s.get("port", 465))
+    # Bewusst kein generisches SMTP_PASSWORD: das setzen auch andere Programme.
+    env_name = "IMAP_CLAUDE_PUSH_SMTP_PASSWORD"
+    own_password = s.get("password_command") or s.get("password") or os.environ.get(env_name)
+    return SmtpConfig(
+        host=s["host"],
+        port=port,
+        username=s.get("username", imap.username),
+        # Ohne eigene Angabe gelten die IMAP-Zugangsdaten auch für SMTP.
+        password=_password(s, env_name) if own_password else imap.password,
+        sender=s["from"],
+        starttls=bool(s.get("starttls", port != 465)),
+        sent_folder=s.get("sent_folder") or None,
+    )
+
+
 def load(path: Path | None = None) -> Config:
     data = load_raw(path)
     imap = load_imap_config(data)
     return Config(
         imap=imap,
         gpg=load_gpg_config(data),
+        smtp=load_smtp_config(data, imap),
         max_content_chars=int(data.get("max_content_chars", 20_000)),
         state_path=Path(data.get("state_path", DEFAULT_STATE_PATH)).expanduser(),
     )

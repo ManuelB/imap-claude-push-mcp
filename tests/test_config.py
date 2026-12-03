@@ -20,3 +20,19 @@ def test_password_command_ohne_ergebnis_ist_konfigurationsfehler(monkeypatch, co
     monkeypatch.delenv("IMAP_PASSWORD", raising=False)
     with pytest.raises(ConfigError, match="password_command fehlgeschlagen"):
         config._password({"password_command": f'{sys.executable} -c "{code}"'})
+
+
+def test_smtp_uebernimmt_imap_zugang_und_ignoriert_fremdes_smtp_password(monkeypatch):
+    # SMTP_PASSWORD setzen auch andere Programme – es darf hier nicht greifen.
+    monkeypatch.setenv("SMTP_PASSWORD", "falsch")
+    monkeypatch.delenv("IMAP_CLAUDE_PUSH_SMTP_PASSWORD", raising=False)
+    imap = config.ImapConfig(host="imap.example.org", username="ich", password="geheim")
+    assert config.load_smtp_config({}, imap) is None
+    smtp = config.load_smtp_config({"smtp": {"host": "smtp.example.org", "from": "a@example.org"}}, imap)
+    assert (smtp.username, smtp.password, smtp.port, smtp.starttls) == ("ich", "geheim", 465, False)
+    smtp = config.load_smtp_config(
+        {"smtp": {"host": "h", "from": "a@example.org", "port": 587, "password": "eigenes"}}, imap
+    )
+    assert (smtp.password, smtp.starttls) == ("eigenes", True)
+    with pytest.raises(ConfigError, match="from fehlt"):
+        config.load_smtp_config({"smtp": {"host": "h"}}, imap)

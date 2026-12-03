@@ -34,7 +34,9 @@ def gpg(home, *args, data=None):
 def make_key(home, uid):
     gpg(home, "--quick-generate-key", uid, "ed25519", "sign,cert", "never")
     out = gpg(home, "--with-colons", "--list-keys", uid).decode()
-    return next(line.split(":")[9] for line in out.splitlines() if line.startswith("fpr"))
+    fpr = next(line.split(":")[9] for line in out.splitlines() if line.startswith("fpr"))
+    gpg(home, "--quick-add-key", fpr, "cv25519", "encr", "never")
+    return fpr
 
 
 @pytest.fixture(scope="module")
