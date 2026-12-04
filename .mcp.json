@@ -3,6 +3,13 @@
     "imap-mail": {
       "command": "uv",
       "args": ["run", "imap-claude-push"]
+    },
+    "imap-mail-gmx": {
+      "command": "uv",
+      "args": ["run", "imap-claude-push"],
+      "env": {
+        "IMAP_CLAUDE_PUSH_CONFIG": "~/.config/imap-claude-push/gmx.toml"
+      }
     }
   }
 }
