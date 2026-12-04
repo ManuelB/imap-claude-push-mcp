@@ -1,16 +1,16 @@
-"""PGP/MIME-Signatur prüfen und Governikus-Beglaubigung des Absenderschlüssels kontrollieren.
+"""Verify the PGP/MIME signature and check the Governikus certification of the sender key.
 
-Eine Mail wird nur akzeptiert, wenn
+A mail is only accepted if
 
-1. sie eine PGP/MIME-Signatur (multipart/signed, RFC 3156) trägt, die gpg als gültig bestätigt –
-   oder verschlüsselt ist (multipart/encrypted) und nach dem Entschlüsseln eine solche trägt,
-2. der signierende Schlüssel auf mindestens einer gültigen User-ID eine gültige, nicht
-   widerrufene Beglaubigung des Governikus-Schlüssels (voller Fingerprint) besitzt,
-3. der Schlüssel auf der Allowlist steht (außer allow_any_governikus_key),
-4. die Signatur frisch genug ist (Schutz gegen Wiedereinspielen alter Mails).
+1. it carries a PGP/MIME signature (multipart/signed, RFC 3156) that gpg confirms as valid –
+   or it is encrypted (multipart/encrypted) and carries one after decryption,
+2. the signing key has, on at least one valid user ID, a valid, non-revoked certification
+   by the Governikus key (full fingerprint),
+3. the key is on the allowlist (unless allow_any_governikus_key),
+4. the signature is fresh enough (protection against replaying old mail).
 
-Weitergegeben wird ausschließlich der signierte Teil der Mail. Die äußeren Header wie Subject
-oder From sind nicht signiert und werden deshalb verworfen.
+Only the signed part of the mail is passed on. The outer headers such as Subject or From
+are not signed and are therefore discarded.
 """
 
 from __future__ import annotations
@@ -32,40 +32,40 @@ from .config import GpgConfig
 
 
 class Rejected(Exception):
-    """Die Mail erfüllt die Kriterien nicht."""
+    """The mail does not meet the criteria."""
 
 
 @dataclass
 class VerifiedMail:
-    fingerprint: str  # Primärschlüssel des Absenders
-    sender: str  # von Governikus beglaubigte User-ID
-    signed_at: int  # Unix-Zeit der Signatur
-    subject: str | None  # nur gesetzt, wenn der Betreff im signierten Teil steht
+    fingerprint: str  # the sender's primary key
+    sender: str  # user ID certified by Governikus
+    signed_at: int  # Unix time of the signature
+    subject: str | None  # only set if the subject is inside the signed part
     text: str
     attachments: list[str]
     replay_key: str
-    encrypted: bool = False  # kam als multipart/encrypted an
+    encrypted: bool = False  # arrived as multipart/encrypted
 
 
 # --------------------------------------------------------------------------- MIME
 
 
 def split_signed(raw: bytes) -> tuple[bytes, bytes]:
-    """Liefert (signierte Bytes in kanonischer CRLF-Form, Signatur)."""
+    """Returns (signed bytes in canonical CRLF form, signature)."""
     head = email.message_from_bytes(raw, policy=email.policy.default)
     if head.get_content_type() != "multipart/signed":
-        raise Rejected("keine PGP/MIME-Signatur (kein multipart/signed)")
+        raise Rejected("no PGP/MIME signature (not multipart/signed)")
     if (head.get_param("protocol") or "").lower() != "application/pgp-signature":
-        raise Rejected("multipart/signed, aber nicht OpenPGP")
+        raise Rejected("multipart/signed, but not OpenPGP")
     boundary = head.get_boundary()
     if not boundary:
-        raise Rejected("multipart/signed ohne boundary")
+        raise Rejected("multipart/signed without a boundary")
 
-    # Die signierten Bytes müssen exakt erhalten bleiben, deshalb wird der Rohtext
-    # selbst an der Boundary zerlegt statt den geparsten Baum neu zu serialisieren.
+    # The signed bytes must be preserved exactly, so the raw text itself is split at the
+    # boundary instead of re-serialising the parsed tree.
     m = re.search(rb"\r?\n\r?\n", raw)
     if not m:
-        raise Rejected("Mail ohne Body")
+        raise Rejected("mail without a body")
     delim = b"--" + boundary.encode("utf-8", "surrogateescape")
     parts: list[bytes] = []
     cur: list[bytes] | None = None
@@ -83,10 +83,10 @@ def split_signed(raw: bytes) -> tuple[bytes, bytes]:
         elif cur is not None:
             cur.append(line)
     if cur is not None or len(parts) != 2:
-        raise Rejected("multipart/signed muss aus genau zwei Teilen bestehen")
+        raise Rejected("multipart/signed must consist of exactly two parts")
 
     signed = parts[0]
-    # Der Zeilenumbruch vor der Boundary gehört zur Boundary, nicht zum Inhalt.
+    # The line break before the boundary belongs to the boundary, not to the content.
     if signed.endswith(b"\r\n"):
         signed = signed[:-2]
     elif signed.endswith(b"\n"):
@@ -95,10 +95,10 @@ def split_signed(raw: bytes) -> tuple[bytes, bytes]:
 
     sig_part = email.message_from_bytes(parts[1], policy=email.policy.default)
     if sig_part.get_content_type() != "application/pgp-signature":
-        raise Rejected("zweiter Teil ist keine application/pgp-signature")
+        raise Rejected("second part is not application/pgp-signature")
     signature = sig_part.get_payload(decode=True)
     if not signature:
-        raise Rejected("leere Signatur")
+        raise Rejected("empty signature")
     return signed, signature
 
 
@@ -124,7 +124,7 @@ class _TextExtractor(HTMLParser):
 
 
 def extract_content(signed: bytes) -> tuple[str | None, str, list[str]]:
-    """Betreff (falls signiert), Text und Anhangsnamen aus dem signierten Teil."""
+    """Subject (if signed), text and attachment names from the signed part."""
     msg = email.message_from_bytes(signed, policy=email.policy.default)
     subject = str(msg["Subject"]).strip() if msg["Subject"] else None
     text = ""
@@ -159,7 +159,7 @@ def _gpg(
             cmd + args, input=data, capture_output=True, timeout=timeout, env=env
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise Rejected(f"gpg konnte nicht ausgeführt werden: {exc}") from exc
+        raise Rejected(f"gpg could not be run: {exc}") from exc
 
 
 _BAD_STATUS = {"BADSIG", "ERRSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "NO_PUBKEY"}
@@ -174,7 +174,7 @@ def _status(proc: subprocess.CompletedProcess) -> list[list[str]]:
 
 
 def check_signature(cfg: GpgConfig, signed: bytes, signature: bytes) -> tuple[str, int]:
-    """Prüft die abgetrennte Signatur. Liefert (Primär-Fingerprint, Signaturzeit)."""
+    """Checks the detached signature. Returns (primary fingerprint, signature time)."""
     with tempfile.TemporaryDirectory(prefix="imap-claude-push-") as tmp:
         data_file, sig_file = Path(tmp, "data"), Path(tmp, "sig")
         data_file.write_bytes(signed)
@@ -184,45 +184,45 @@ def check_signature(cfg: GpgConfig, signed: bytes, signature: bytes) -> tuple[st
 
 
 def _valid_signature(status: list[list[str]], returncode: int) -> tuple[str, int]:
-    """Wertet die gpg-Statuszeilen aus. Liefert (Primär-Fingerprint, Signaturzeit)."""
+    """Evaluates the gpg status lines. Returns (primary fingerprint, signature time)."""
     keywords = [s[0] for s in status]
     bad = _BAD_STATUS.intersection(keywords)
     if bad:
-        raise Rejected(f"Signatur ungültig ({', '.join(sorted(bad))})")
+        raise Rejected(f"invalid signature ({', '.join(sorted(bad))})")
     valid = [s for s in status if s[0] == "VALIDSIG"]
     if returncode != 0 or "GOODSIG" not in keywords or len(valid) != 1:
-        raise Rejected("keine eindeutige gültige Signatur")
+        raise Rejected("no single valid signature")
     args = valid[0][1:]
     if len(args) < 10:
-        raise Rejected("unerwartete gpg-Ausgabe (VALIDSIG)")
+        raise Rejected("unexpected gpg output (VALIDSIG)")
     try:
         signed_at = int(args[2])
     except ValueError as exc:
-        raise Rejected("unerwarteter Zeitstempel in der Signatur") from exc
+        raise Rejected("unexpected timestamp in the signature") from exc
     return args[9].upper(), signed_at
 
 
 def split_encrypted(raw: bytes) -> bytes | None:
-    """Liefert den OpenPGP-Chiffretext einer PGP/MIME-Mail, None bei unverschlüsselten Mails."""
+    """Returns the OpenPGP ciphertext of a PGP/MIME mail, None for unencrypted mail."""
     head = email.message_from_bytes(raw, policy=email.policy.default)
     if head.get_content_type() != "multipart/encrypted":
         return None
     if (head.get_param("protocol") or "").lower() != "application/pgp-encrypted":
-        raise Rejected("multipart/encrypted, aber nicht OpenPGP")
+        raise Rejected("multipart/encrypted, but not OpenPGP")
     parts = list(head.iter_parts())
     if len(parts) != 2 or parts[0].get_content_type() != "application/pgp-encrypted":
-        raise Rejected("multipart/encrypted muss aus Versions- und Datenteil bestehen")
+        raise Rejected("multipart/encrypted must consist of a version part and a data part")
     ciphertext = parts[1].get_payload(decode=True)
     if not ciphertext:
-        raise Rejected("leerer verschlüsselter Teil")
+        raise Rejected("empty encrypted part")
     return ciphertext
 
 
 def decrypt(cfg: GpgConfig, ciphertext: bytes) -> tuple[bytes, tuple[str, int] | None]:
-    """Entschlüsselt. Liefert (Klartext, Signatur der OpenPGP-Nachricht oder None).
+    """Decrypts. Returns (plaintext, signature of the OpenPGP message or None).
 
-    Eine ungültige Signatur führt zur Ablehnung; None heißt, dass die OpenPGP-Nachricht
-    selbst keine Signatur trägt (der Klartext kann dann noch multipart/signed sein).
+    An invalid signature leads to rejection; None means that the OpenPGP message itself
+    carries no signature (the plaintext may then still be multipart/signed).
     """
     with tempfile.TemporaryDirectory(prefix="imap-claude-push-") as tmp:
         in_file, out_file = Path(tmp, "in"), Path(tmp, "out")
@@ -235,10 +235,10 @@ def decrypt(cfg: GpgConfig, ciphertext: bytes) -> tuple[bytes, tuple[str, int] |
     status = _status(proc)
     keywords = [s[0] for s in status]
     if "DECRYPTION_OKAY" not in keywords:
-        reason = "kein passender privater Schlüssel" if "NO_SECKEY" in keywords else (
-            proc.stderr.decode("utf-8", "replace").strip().splitlines() or ["unbekannter Fehler"]
+        reason = "no matching private key" if "NO_SECKEY" in keywords else (
+            proc.stderr.decode("utf-8", "replace").strip().splitlines() or ["unknown error"]
         )[-1]
-        raise Rejected(f"Entschlüsselung fehlgeschlagen: {reason}")
+        raise Rejected(f"decryption failed: {reason}")
     signed = any(k in keywords for k in ("VALIDSIG", "GOODSIG", "NEWSIG")) or bool(
         _BAD_STATUS.intersection(keywords)
     )
@@ -255,15 +255,15 @@ def _unescape(value: str) -> str:
 
 
 def governikus_certified_uids(cfg: GpgConfig, fingerprint: str, now: float) -> list[str]:
-    """User-IDs des Schlüssels, die eine gültige Governikus-Beglaubigung tragen."""
-    # --no-sig-cache erzwingt die kryptografische Prüfung und füllt Feld 13 mit dem
-    # vollen Fingerprint des Schlüssels, mit dem die Beglaubigung tatsächlich geprüft wurde.
+    """User IDs of the key that carry a valid Governikus certification."""
+    # --no-sig-cache forces the cryptographic check and fills field 13 with the full
+    # fingerprint of the key the certification was actually verified with.
     proc = _gpg(
         cfg,
         ["--no-sig-cache", "--with-colons", "--fixed-list-mode", "--check-sigs", fingerprint],
     )
     if proc.returncode != 0:
-        raise Rejected("Absenderschlüssel nicht im Keyring auffindbar")
+        raise Rejected("sender key not found in the keyring")
 
     gov = cfg.governikus_fingerprint
     uids: list[dict] = []
@@ -275,7 +275,7 @@ def governikus_certified_uids(cfg: GpgConfig, fingerprint: str, now: float) -> l
             current = {"uid": _unescape(f[9]), "ok": f[1] not in ("r", "e", "n"), "sig": [], "rev": []}
             uids.append(current)
         elif kind in ("pub", "sub", "uat"):
-            current = None  # Signaturen auf Schlüsseln/Foto-IDs zählen nicht
+            current = None  # signatures on keys/photo IDs do not count
         elif kind in ("sig", "rev") and current is not None and len(f) > 12:
             if f[1] != "!" or f[12].upper() != gov or not f[5].isdigit():
                 continue
@@ -284,7 +284,7 @@ def governikus_certified_uids(cfg: GpgConfig, fingerprint: str, now: float) -> l
                 current["rev"].append(created)
             elif f[10][:2] in ("10", "11", "12", "13"):
                 if f[6].isdigit() and int(f[6]) <= now:
-                    continue  # Beglaubigung abgelaufen
+                    continue  # certification expired
                 current["sig"].append(created)
     return [
         u["uid"]
@@ -293,7 +293,7 @@ def governikus_certified_uids(cfg: GpgConfig, fingerprint: str, now: float) -> l
     ]
 
 
-# ------------------------------------------------------------------------- gesamt
+# ------------------------------------------------------------------------ overall
 
 
 def verify_message(
@@ -306,30 +306,30 @@ def verify_message(
         fingerprint, signed_at = check_signature(cfg, signed, signature)
     else:
         if not cfg.decrypt:
-            raise Rejected("verschlüsselte Mail, Entschlüsselung ist abgeschaltet")
+            raise Rejected("encrypted mail, decryption is disabled")
         signed, result = decrypt(cfg, ciphertext)
         if result is None:
-            # Erst signiert, dann verschlüsselt: der Klartext ist selbst multipart/signed.
+            # Signed first, then encrypted: the plaintext is itself multipart/signed.
             try:
                 signed, signature = split_signed(signed)
             except Rejected as exc:
-                raise Rejected(f"verschlüsselt, aber nicht signiert ({exc})") from exc
+                raise Rejected(f"encrypted, but not signed ({exc})") from exc
             result = check_signature(cfg, signed, signature)
         fingerprint, signed_at = result
 
     if fingerprint == cfg.governikus_fingerprint:
-        raise Rejected("vom Governikus-Schlüssel selbst signiert")
+        raise Rejected("signed by the Governikus key itself")
     if not cfg.allow_any_governikus_key and fingerprint not in cfg.allowed_fingerprints:
-        raise Rejected(f"Schlüssel {fingerprint} steht nicht auf der Allowlist")
+        raise Rejected(f"key {fingerprint} is not on the allowlist")
     uids = governikus_certified_uids(cfg, fingerprint, now)
     if not uids:
-        raise Rejected(f"Schlüssel {fingerprint} trägt keine gültige Governikus-Beglaubigung")
+        raise Rejected(f"key {fingerprint} has no valid Governikus certification")
     if check_age:
         age = now - signed_at
         if age > cfg.max_signature_age_seconds:
-            raise Rejected(f"Signatur zu alt ({int(age)} s)")
+            raise Rejected(f"signature too old ({int(age)} s)")
         if age < -300:
-            raise Rejected("Signaturzeit liegt in der Zukunft")
+            raise Rejected("signature time is in the future")
 
     subject, text, attachments = extract_content(signed)
     replay_key = hashlib.sha256(
@@ -342,7 +342,7 @@ def verify_message(
 
 
 class ReplayCache:
-    """Merkt sich bereits zugestellte Signaturen über Neustarts hinweg."""
+    """Remembers signatures that were already delivered, across restarts."""
 
     def __init__(self, path: Path, ttl: int) -> None:
         self.path = path
@@ -353,7 +353,7 @@ class ReplayCache:
             self.seen = {}
 
     def check_and_add(self, key: str, now: float | None = None) -> bool:
-        """True, wenn der Schlüssel neu ist."""
+        """True if the key is new."""
         now = time.time() if now is None else now
         self.seen = {k: t for k, t in self.seen.items() if now - t < self.ttl}
         if key in self.seen:

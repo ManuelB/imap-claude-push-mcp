@@ -1,8 +1,8 @@
-"""Signierte und verschlüsselte Mails (PGP/MIME, RFC 3156) bauen und per SMTP versenden.
+"""Build signed and encrypted mail (PGP/MIME, RFC 3156) and send it via SMTP.
 
-Jede ausgehende Mail wird mit dem eigenen Schlüssel signiert. Verschlüsselt wird nur für
-Empfängerschlüssel, denen der Keyring vertraut oder die Governikus beglaubigt hat – sonst
-könnte ein untergeschobener Schlüssel mit passender Adresse die Mail mitlesen.
+Every outgoing mail is signed with the user's own key. Encryption only uses recipient keys
+that the keyring trusts or that Governikus has certified – otherwise a planted key with a
+matching address could read the mail.
 """
 
 from __future__ import annotations
@@ -24,19 +24,19 @@ from .verify import Rejected, _gpg, _unescape, governikus_certified_uids
 log = logging.getLogger(__name__)
 
 _ADDRESS = re.compile(r"^[^@\s<>\"',;:\\]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")
-# Betreff im Klartext-Header verschlüsselter Mails; der echte steht im verschlüsselten Teil.
+# Subject in the cleartext header of encrypted mail; the real one is in the encrypted part.
 HIDDEN_SUBJECT = "..."
 
 
 class SendError(Exception):
-    """Die Mail wurde nicht gesendet."""
+    """The mail was not sent."""
 
 
 @dataclass
 class RecipientKey:
     address: str
     fingerprint: str
-    trust: str  # warum der Schlüssel akzeptiert wurde
+    trust: str  # why the key was accepted
 
 
 @dataclass
@@ -46,27 +46,27 @@ class Outgoing:
     recipients: list[str]
     message_id: str
     signing_key: str
-    keys: list[RecipientKey] = field(default_factory=list)  # leer = nur signiert
+    keys: list[RecipientKey] = field(default_factory=list)  # empty = signed only
 
     def summary(self) -> str:
         lines = [
-            f"Empfänger: {', '.join(self.recipients)}",
+            f"Recipients: {', '.join(self.recipients)}",
             f"Message-ID: {self.message_id}",
-            f"Signiert mit {self.signing_key}",
+            f"Signed with {self.signing_key}",
         ]
         if self.keys:
-            lines.append("Verschlüsselt für:")
+            lines.append("Encrypted to:")
             lines += [f"  {k.address} → {k.fingerprint} ({k.trust})" for k in self.keys]
         else:
-            lines.append("NICHT verschlüsselt (nur signiert)")
+            lines.append("NOT encrypted (signed only)")
         return "\n".join(lines)
 
 
-# ----------------------------------------------------------------------- Adressen
+# ---------------------------------------------------------------------- addresses
 
 
 def parse_addresses(values: list[str] | str | None, what: str) -> list[tuple[str, str]]:
-    """Liefert [(Name, Adresse)]; lehnt alles ab, was nicht eindeutig eine Adresse ist."""
+    """Returns [(name, address)]; rejects anything that is not clearly a single address."""
     if values is None:
         return []
     if isinstance(values, str):
@@ -74,15 +74,15 @@ def parse_addresses(values: list[str] | str | None, what: str) -> list[tuple[str
     result = []
     for value in values:
         if not isinstance(value, str) or any(c in value for c in "\r\n\0"):
-            raise SendError(f"{what}: ungültige Adresse {value!r}")
+            raise SendError(f"{what}: invalid address {value!r}")
         name, address = parseaddr(value.strip())
         if not _ADDRESS.match(address):
-            raise SendError(f"{what}: ungültige Adresse {value!r}")
+            raise SendError(f"{what}: invalid address {value!r}")
         result.append((name, address))
     return result
 
 
-# ---------------------------------------------------------------------- Schlüssel
+# --------------------------------------------------------------------------- keys
 
 
 def _key_blocks(cfg: GpgConfig, pattern: str, secret: bool = False) -> list[dict]:
@@ -114,35 +114,35 @@ def _uid_matches(uid: str, address: str) -> bool:
 
 
 def signing_key(cfg: GpgConfig, sender_address: str) -> str:
-    """Fingerprint des eigenen Schlüssels: konfiguriert oder passend zur Absenderadresse."""
+    """Fingerprint of the own key: configured, or the one matching the sender address."""
     pattern = cfg.signing_key or f"<{sender_address}>"
     usable = [
         k for k in _key_blocks(cfg, pattern, secret=True)
         if k["validity"] not in ("r", "e", "d", "i", "n") and "S" in k["caps"]
     ]
     if not usable:
-        raise SendError(f"kein nutzbarer privater Signaturschlüssel für {pattern} im Keyring")
+        raise SendError(f"no usable private signing key for {pattern} in the keyring")
     if len(usable) > 1:
         raise SendError(
-            f"mehrere private Schlüssel passen zu {pattern} – [gpg] signing_key setzen: "
+            f"several private keys match {pattern} – set [gpg] signing_key: "
             + ", ".join(k["fpr"] for k in usable)
         )
     return usable[0]["fpr"]
 
 
 def recipient_key(cfg: GpgConfig, address: str, now: float | None = None) -> RecipientKey:
-    """Sucht den Verschlüsselungsschlüssel für eine Adresse und prüft, ob ihm zu trauen ist."""
+    """Finds the encryption key for an address and checks whether it can be trusted."""
     now = time.time() if now is None else now
     trusted: list[tuple[int, RecipientKey]] = []
     unverified: list[tuple[int, RecipientKey]] = []
     for key in _key_blocks(cfg, f"<{address}>"):
         if key["validity"] in ("r", "e", "d", "i", "n") or "E" not in key["caps"]:
-            continue  # widerrufen, abgelaufen oder ohne Verschlüsselungsschlüssel
+            continue  # revoked, expired or without an encryption key
         uids = [(v, u) for v, u in key["uids"] if _uid_matches(u, address) and v not in ("r", "e", "n")]
         if not uids:
             continue
         if any(v in ("f", "u") for v, _ in uids):
-            trusted.append((key["created"], RecipientKey(address, key["fpr"], "im Keyring gültig")))
+            trusted.append((key["created"], RecipientKey(address, key["fpr"], "valid in the keyring")))
             continue
         try:
             certified = governikus_certified_uids(cfg, key["fpr"], now)
@@ -150,25 +150,25 @@ def recipient_key(cfg: GpgConfig, address: str, now: float | None = None) -> Rec
             certified = []
         if any(_uid_matches(u, address) for u in certified):
             trusted.append(
-                (key["created"], RecipientKey(address, key["fpr"], "von Governikus beglaubigt"))
+                (key["created"], RecipientKey(address, key["fpr"], "certified by Governikus"))
             )
         else:
-            unverified.append((key["created"], RecipientKey(address, key["fpr"], "UNGEPRÜFT")))
+            unverified.append((key["created"], RecipientKey(address, key["fpr"], "UNVERIFIED")))
 
     if trusted:
-        return max(trusted, key=lambda t: t[0])[1]  # bei mehreren der neueste
+        return max(trusted, key=lambda t: t[0])[1]  # the newest one if there are several
     if not unverified:
         raise SendError(
-            f"kein Verschlüsselungsschlüssel für {address} im Keyring. Schlüssel importieren "
-            "(gpg --import / gpg --locate-keys) oder ausdrücklich unverschlüsselt senden."
+            f"no encryption key for {address} in the keyring. Import the key "
+            "(gpg --import / gpg --locate-keys) or explicitly send unencrypted."
         )
     if cfg.allow_unverified_recipient_keys and len(unverified) == 1:
         return unverified[0][1]
     found = ", ".join(k.fingerprint for _, k in unverified)
     raise SendError(
-        f"Schlüssel für {address} ist nicht bestätigt ({found}): weder im Keyring gültig noch "
-        "von Governikus beglaubigt. Fingerprint mit dem Empfänger abgleichen und dann "
-        "`gpg --lsign-key <Fingerprint>` ausführen."
+        f"key for {address} is not confirmed ({found}): neither valid in the keyring nor "
+        "certified by Governikus. Compare the fingerprint with the recipient and then run "
+        "`gpg --lsign-key <fingerprint>`."
     )
 
 
@@ -176,7 +176,7 @@ def recipient_key(cfg: GpgConfig, address: str, now: float | None = None) -> Rec
 
 
 def _inner_part(sender: str, to: list[str], cc: list[str], subject: str, body: str) -> bytes:
-    """Der signierte bzw. verschlüsselte Teil: Text plus geschützte Kopie der Header."""
+    """The signed or encrypted part: the text plus a protected copy of the headers."""
     part = EmailMessage(policy=SMTP_POLICY)
     part.set_content(body.replace("\r\n", "\n").replace("\r", "\n"), cte="quoted-printable")
     del part["MIME-Version"]
@@ -187,23 +187,23 @@ def _inner_part(sender: str, to: list[str], cc: list[str], subject: str, body: s
         part["Cc"] = ", ".join(cc)
     part["Subject"] = subject
     raw = part.as_bytes()
-    # Zeilen mit "From " am Anfang werden unterwegs gern zu ">From " – das bräche die Signatur.
+    # Lines starting with "From " tend to become ">From " in transit – that would break the signature.
     head, sep, text = raw.partition(b"\r\n\r\n")
     return head + sep + re.sub(rb"(?m)^From ", b"=46rom ", text)
 
 
 def _gpg_or_fail(cfg: GpgConfig, args: list[str], data: bytes, what: str) -> bytes:
     try:
-        # Großzügige Frist: der gpg-agent fragt ggf. per Pinentry nach der Passphrase.
+        # Generous timeout: the gpg-agent may ask for the passphrase via pinentry.
         proc = _gpg(cfg, ["--status-fd", "2", "--armor", *args], data=data, timeout=180)
     except Rejected as exc:
-        raise SendError(f"{what} fehlgeschlagen: {exc}") from exc
+        raise SendError(f"{what} failed: {exc}") from exc
     if proc.returncode != 0 or not proc.stdout:
         errors = [
             line for line in proc.stderr.decode("utf-8", "replace").splitlines()
             if line.startswith("gpg:")
         ]
-        raise SendError(f"{what} fehlgeschlagen: {' / '.join(errors) or 'gpg ohne Ausgabe'}")
+        raise SendError(f"{what} failed: {' / '.join(errors) or 'gpg produced no output'}")
     return proc.stdout.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
 
 
@@ -211,16 +211,16 @@ def build(
     cfg: Config, to, subject: str, body: str, *, cc=None, encrypt: bool = True,
     now: float | None = None,
 ) -> Outgoing:
-    """Baut die fertige Mail. Sendet nichts."""
+    """Builds the finished mail. Does not send anything."""
     if cfg.smtp is None:
-        raise SendError("Senden ist nicht eingerichtet: Abschnitt [smtp] fehlt in der Konfiguration")
+        raise SendError("sending is not configured: the [smtp] section is missing from the configuration")
     if not isinstance(subject, str) or any(c in subject for c in "\r\n\0"):
-        raise SendError("Betreff darf keine Zeilenumbrüche enthalten")
+        raise SendError("the subject must not contain line breaks")
     if not isinstance(body, str) or not body.strip():
-        raise SendError("leerer Text")
+        raise SendError("empty text")
     to_list, cc_list = parse_addresses(to, "to"), parse_addresses(cc, "cc")
     if not to_list:
-        raise SendError("kein Empfänger angegeben")
+        raise SendError("no recipient given")
     (sender_name, sender_addr), = parse_addresses(cfg.smtp.sender, "[smtp] from")
     sender = formataddr((sender_name, sender_addr))
     to_hdr = [formataddr(a) for a in to_list]
@@ -235,10 +235,10 @@ def build(
     if encrypt:
         keys = [recipient_key(cfg.gpg, addr, now) for addr in recipients]
         args = ["--local-user", key, "--digest-algo", "SHA256", "--trust-model", "always"]
-        # Zusätzlich an den eigenen Schlüssel, damit die Kopie in "Gesendet" lesbar bleibt.
+        # Also to the own key, so that the copy in the sent folder stays readable.
         for fpr in dict.fromkeys([k.fingerprint for k in keys] + [key]):
             args += ["--recipient", fpr]
-        armor = _gpg_or_fail(cfg.gpg, [*args, "--sign", "--encrypt"], inner, "Verschlüsseln")
+        armor = _gpg_or_fail(cfg.gpg, [*args, "--sign", "--encrypt"], inner, "encryption")
         content_type = (
             'multipart/encrypted; protocol="application/pgp-encrypted";\r\n'
             f' boundary="{boundary}"'
@@ -253,14 +253,14 @@ def build(
     else:
         armor = _gpg_or_fail(
             cfg.gpg, ["--local-user", key, "--digest-algo", "SHA256", "--detach-sign"],
-            inner, "Signieren",
+            inner, "signing",
         )
         content_type = (
             'multipart/signed; micalg=pgp-sha256;\r\n'
             f' protocol="application/pgp-signature"; boundary="{boundary}"'
         )
         parts = [
-            inner,  # exakt diese Bytes sind signiert
+            inner,  # exactly these bytes are signed
             b'Content-Type: application/pgp-signature; name="signature.asc"\r\n'
             b"Content-Description: OpenPGP digital signature\r\n\r\n" + armor,
         ]
@@ -278,17 +278,17 @@ def build(
     raw = head.as_bytes().rstrip(b"\r\n") + b"\r\nContent-Type: " + content_type.encode() + b"\r\n\r\n"
     delim = b"--" + boundary.encode()
     for part in parts:
-        # Der Umbruch nach dem Teil gehört zur Boundary, nicht zum (signierten) Inhalt.
+        # The line break after the part belongs to the boundary, not to the (signed) content.
         raw += delim + b"\r\n" + part + b"\r\n"
     raw += delim + b"--\r\n"
     return Outgoing(raw, sender_addr, recipients, message_id, key, keys)
 
 
-# ------------------------------------------------------------------------ Versand
+# ----------------------------------------------------------------------- delivery
 
 
 def deliver(cfg: Config, mail: Outgoing) -> str | None:
-    """Sendet per SMTP. Liefert einen Hinweis, falls die Kopie in "Gesendet" misslang."""
+    """Sends via SMTP. Returns a note if storing the copy in the sent folder failed."""
     smtp_cfg = cfg.smtp
     assert smtp_cfg is not None
     context = ssl.create_default_context()
@@ -302,10 +302,10 @@ def deliver(cfg: Config, mail: Outgoing) -> str | None:
             client.login(smtp_cfg.username, smtp_cfg.password)
             refused = client.sendmail(mail.sender, mail.recipients, mail.raw)
     except (OSError, smtplib.SMTPException) as exc:
-        raise SendError(f"SMTP-Versand fehlgeschlagen: {exc}") from exc
+        raise SendError(f"SMTP delivery failed: {exc}") from exc
     if refused:
-        raise SendError(f"vom Server abgelehnte Empfänger: {', '.join(refused)}")
-    log.info("gesendet an %s (%s)", ", ".join(mail.recipients), mail.message_id)
+        raise SendError(f"recipients refused by the server: {', '.join(refused)}")
+    log.info("sent to %s (%s)", ", ".join(mail.recipients), mail.message_id)
 
     if not smtp_cfg.sent_folder:
         return None
@@ -317,13 +317,13 @@ def deliver(cfg: Config, mail: Outgoing) -> str | None:
             imap.append(smtp_cfg.sent_folder, mail.raw, flags=[b"\\Seen"])
         finally:
             imap.logout()
-    except Exception as exc:  # die Mail ist raus; die Kopie ist nur Komfort
-        log.warning("Kopie in %s fehlgeschlagen: %s", smtp_cfg.sent_folder, exc)
-        return f"Kopie im Ordner {smtp_cfg.sent_folder!r} konnte nicht abgelegt werden: {exc}"
+    except Exception as exc:  # the mail is out; the copy is only a convenience
+        log.warning("copy to %s failed: %s", smtp_cfg.sent_folder, exc)
+        return f"the copy could not be stored in folder {smtp_cfg.sent_folder!r}: {exc}"
     return None
 
 
 def send(cfg: Config, to, subject: str, body: str, *, cc=None, encrypt: bool = True) -> str:
     mail = build(cfg, to, subject, body, cc=cc, encrypt=encrypt)
     warning = deliver(cfg, mail)
-    return "Gesendet.\n" + mail.summary() + (f"\nHinweis: {warning}" if warning else "")
+    return "Sent.\n" + mail.summary() + (f"\nNote: {warning}" if warning else "")

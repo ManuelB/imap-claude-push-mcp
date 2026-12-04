@@ -1,44 +1,44 @@
-# Nach ~/.config/imap-claude-push/config.toml kopieren (chmod 600).
-# Anderer Pfad: Umgebungsvariable IMAP_CLAUDE_PUSH_CONFIG setzen.
+# Copy to ~/.config/imap-claude-push/config.toml (chmod 600).
+# Different path: set the environment variable IMAP_CLAUDE_PUSH_CONFIG.
 
 [imap]
 host = "imap.example.org"
-port = 993                      # IMAPS (implizites TLS)
-username = "ich@example.org"
+port = 993                      # IMAPS (implicit TLS)
+username = "me@example.org"
 folder = "INBOX"
-# Passwort: entweder Umgebungsvariable IMAP_PASSWORD oder ein Kommando, das es ausgibt.
+# Password: either the environment variable IMAP_PASSWORD or a command that prints it.
 password_command = "secret-tool lookup service imap-claude-push"
-# max_message_bytes = 2000000   # größere Mails werden übersprungen
+# max_message_bytes = 2000000   # larger mails are skipped
 
 [gpg]
-# Volle Fingerprints (Primärschlüssel) der Absender, die in die Session schreiben dürfen.
-# Die Schlüssel müssen im Keyring liegen und von Governikus beglaubigt sein.
+# Full fingerprints (primary keys) of the senders that may write into the session.
+# The keys must be in the keyring and certified by Governikus.
 allowed_fingerprints = [
   # "0123 4567 89AB CDEF 0123  4567 89AB CDEF 0123 4567",
 ]
-# true = JEDE Person mit Governikus-beglaubigtem Schlüssel im Keyring darf Nachrichten
-# einspeisen. Die Beglaubigung belegt nur die Identität, nicht die Vertrauenswürdigkeit.
+# true = ANY person with a Governikus-certified key in the keyring may inject messages.
+# The certification only proves identity, not trustworthiness.
 allow_any_governikus_key = false
-# Ältere Signaturen werden verworfen (Schutz gegen Wiedereinspielen).
+# Older signatures are rejected (protection against replay).
 max_signature_age_seconds = 3600
-# false = verschlüsselte Mails ungelesen verwerfen. Zum Entschlüsseln braucht der Server
-# den privaten Schlüssel; der gpg-agent fragt ggf. per Pinentry nach der Passphrase.
+# false = drop encrypted mail unread. To decrypt, the server needs the private key; the
+# gpg-agent may ask for the passphrase via pinentry.
 # decrypt = true
-# Eigener Schlüssel für ausgehende Mails. Standard: der private Schlüssel zur From-Adresse.
+# Own key for outgoing mail. Default: the private key matching the From address.
 # signing_key = "0123 4567 89AB CDEF 0123  4567 89AB CDEF 0123 4567"
-# Verschlüsselt wird nur für Schlüssel, die im Keyring gültig oder von Governikus
-# beglaubigt sind. true = auch ungeprüfte Schlüssel verwenden (nicht empfohlen).
+# Encryption only uses keys that are valid in the keyring or certified by Governikus.
+# true = also use unverified keys (not recommended).
 # allow_unverified_recipient_keys = false
-# homedir = "~/.gnupg"          # Standard: der normale GnuPG-Keyring
+# homedir = "~/.gnupg"          # default: the regular GnuPG keyring
 # governikus_fingerprint = "864E8B951ECFC04AF2BB233E5E5CCCB4A4BF43D7"
 
-# max_content_chars = 20000     # längere Texte werden gekürzt
+# max_content_chars = 20000     # longer texts are truncated
 
-# Optional: ausgehende Mails. Ohne diesen Abschnitt gibt es das Werkzeug send_mail nicht.
+# Optional: outgoing mail. Without this section the send_mail tool does not exist.
 # [smtp]
 # host = "smtp.example.org"
-# port = 465                    # 465 = implizites TLS, sonst STARTTLS
-# from = "Erika Mustermann <ich@example.org>"
-# username = "ich@example.org"  # Standard: wie [imap]
-# password_command = "..."      # Standard: das IMAP-Passwort
-# sent_folder = "Sent"          # Kopie per IMAP ablegen
+# port = 465                    # 465 = implicit TLS, otherwise STARTTLS
+# from = "Erika Mustermann <me@example.org>"
+# username = "me@example.org"   # default: as in [imap]
+# password_command = "..."      # default: the IMAP password
+# sent_folder = "Sent"          # store a copy via IMAP

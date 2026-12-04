@@ -1,4 +1,4 @@
-"""IMAP-Postfach per IDLE beobachten und neue Mails an einen Callback geben."""
+"""Watch an IMAP mailbox with IDLE and hand new messages to a callback."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from .config import ImapConfig
 
 log = logging.getLogger(__name__)
 
-IDLE_RENEW_SECONDS = 25 * 60  # RFC 2177: IDLE spätestens alle 29 Minuten erneuern
+IDLE_RENEW_SECONDS = 25 * 60  # RFC 2177: renew IDLE at least every 29 minutes
 IDLE_CHECK_SECONDS = 60
-POLL_SECONDS = 60  # Fallback für Server ohne IDLE
+POLL_SECONDS = 60  # fallback for servers without IDLE
 
 
 def connect(cfg: ImapConfig) -> IMAPClient:
@@ -24,10 +24,10 @@ def connect(cfg: ImapConfig) -> IMAPClient:
 
 
 def watch(cfg: ImapConfig, on_message: Callable[[int, bytes], None]) -> None:
-    """Läuft endlos; verbindet sich bei Fehlern mit Backoff neu.
+    """Runs forever; reconnects with backoff on errors.
 
-    Zugestellt werden nur Mails, die nach dem Start eintreffen. Das Postfach wird
-    read-only geöffnet, es werden also keine Flags (z. B. \\Seen) verändert.
+    Only messages arriving after the start are delivered. The mailbox is opened
+    read-only, so no flags (e.g. \\Seen) are changed.
     """
     last_uid: int | None = None
     uidvalidity: int | None = None
@@ -42,8 +42,8 @@ def watch(cfg: ImapConfig, on_message: Callable[[int, bytes], None]) -> None:
                     last_uid = int(info[b"UIDNEXT"]) - 1
                 use_idle = client.has_capability("IDLE")
                 log.info(
-                    "verbunden mit %s, Ordner %s, %s, ab UID %d",
-                    cfg.host, cfg.folder, "IDLE" if use_idle else "Polling", last_uid + 1,
+                    "connected to %s, folder %s, %s, from UID %d",
+                    cfg.host, cfg.folder, "IDLE" if use_idle else "polling", last_uid + 1,
                 )
                 backoff = 5
                 while True:
@@ -58,8 +58,8 @@ def watch(cfg: ImapConfig, on_message: Callable[[int, bytes], None]) -> None:
                     client.logout()
                 except Exception:
                     pass
-        except Exception as exc:  # Netzwerk, Login, Protokoll: neu verbinden
-            log.warning("IMAP-Fehler: %s – neuer Versuch in %d s", exc, backoff)
+        except Exception as exc:  # network, login, protocol: reconnect
+            log.warning("IMAP error: %s – retrying in %d s", exc, backoff)
             time.sleep(backoff)
             backoff = min(backoff * 2, 300)
 
@@ -78,18 +78,18 @@ def _idle(client: IMAPClient) -> None:
 def _fetch_new(
     client: IMAPClient, cfg: ImapConfig, last_uid: int, on_message: Callable[[int, bytes], None]
 ) -> int:
-    # "n:*" liefert immer mindestens die höchste UID, auch wenn sie kleiner als n ist.
+    # "n:*" always returns at least the highest UID, even if it is lower than n.
     uids = sorted(u for u in client.search(["UID", f"{last_uid + 1}:*"]) if u > last_uid)
     for uid in uids:
         size = client.fetch([uid], ["RFC822.SIZE"]).get(uid, {}).get(b"RFC822.SIZE", 0)
         if size > cfg.max_message_bytes:
-            log.info("UID %d übersprungen: %d Bytes sind zu groß", uid, size)
+            log.info("UID %d skipped: %d bytes is too large", uid, size)
         else:
             raw = client.fetch([uid], ["BODY.PEEK[]"]).get(uid, {}).get(b"BODY[]")
             if raw:
                 try:
                     on_message(uid, raw)
                 except Exception:
-                    log.exception("Verarbeitung von UID %d fehlgeschlagen", uid)
+                    log.exception("processing UID %d failed", uid)
         last_uid = uid
     return last_uid

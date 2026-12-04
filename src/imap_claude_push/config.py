@@ -1,4 +1,4 @@
-"""Konfiguration aus einer TOML-Datei laden."""
+"""Load the configuration from a TOML file."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# Governikus OpenPGP Signaturservice (Neuer Personalausweis / Online-Ausweisfunktion),
-# veröffentlicht auf https://pgp.governikus.de/
+# Governikus OpenPGP signature service (German national ID card / online ID function),
+# published at https://pgp.governikus.de/
 GOVERNIKUS_FINGERPRINT = "864E8B951ECFC04AF2BB233E5E5CCCB4A4BF43D7"
 
 DEFAULT_CONFIG_PATH = Path("~/.config/imap-claude-push/config.toml")
@@ -24,7 +24,7 @@ class ConfigError(Exception):
 def normalize_fingerprint(value: str) -> str:
     fpr = "".join(value.split()).upper().removeprefix("0X")
     if len(fpr) not in (40, 64) or any(c not in "0123456789ABCDEF" for c in fpr):
-        raise ConfigError(f"Ungültiger Fingerprint (voller Fingerprint nötig): {value!r}")
+        raise ConfigError(f"Invalid fingerprint (the full fingerprint is required): {value!r}")
     return fpr
 
 
@@ -36,8 +36,8 @@ class GpgConfig:
     allowed_fingerprints: frozenset[str] = frozenset()
     allow_any_governikus_key: bool = False
     max_signature_age_seconds: int = 3600
-    decrypt: bool = True  # verschlüsselte Mails (multipart/encrypted) entschlüsseln
-    signing_key: str | None = None  # eigener Schlüssel für ausgehende Mails
+    decrypt: bool = True  # decrypt encrypted mail (multipart/encrypted)
+    signing_key: str | None = None  # own key for outgoing mail
     allow_unverified_recipient_keys: bool = False
 
 
@@ -57,9 +57,9 @@ class SmtpConfig:
     port: int = 465
     username: str = ""
     password: str = field(default="", repr=False)
-    sender: str = ""  # From-Adresse, optional mit Namen: "Erika <erika@example.org>"
-    starttls: bool = False  # False = implizites TLS (Port 465)
-    sent_folder: str | None = None  # Kopie per IMAP hier ablegen
+    sender: str = ""  # From address, optionally with a name: "Erika <erika@example.org>"
+    starttls: bool = False  # False = implicit TLS (port 465)
+    sent_folder: str | None = None  # store a copy here via IMAP
 
 
 @dataclass
@@ -94,20 +94,20 @@ def load_gpg_config(data: dict) -> GpgConfig:
     )
     if not cfg.allowed_fingerprints and not cfg.allow_any_governikus_key:
         raise ConfigError(
-            "[gpg] allowed_fingerprints ist leer. Trage die Fingerprints der Absender ein, "
-            "die in die Session schreiben dürfen – oder setze allow_any_governikus_key = true, "
-            "wenn wirklich JEDE Person mit Governikus-beglaubigtem Schlüssel das dürfen soll."
+            "[gpg] allowed_fingerprints is empty. List the fingerprints of the senders that "
+            "may write into the session – or set allow_any_governikus_key = true if really "
+            "ANY person with a Governikus-certified key should be allowed to."
         )
     return cfg
 
 
 def _host_env() -> dict[str, str]:
-    """Umgebung ohne die Variablen eines Snap-Pakets.
+    """Environment without the variables of a snap package.
 
-    Ist uv als Snap installiert, erben alle Kindprozesse SNAP_NAME & Co. libsecret hält
-    sich dann selbst für eine Snap-Anwendung, fragt statt des Schlüsselbunds ein eigenes
-    Datei-Backend ab, und `secret-tool lookup` findet den Eintrag nicht (Exit 1, keine
-    Ausgabe).
+    If uv is installed as a snap, all child processes inherit SNAP_NAME and friends.
+    libsecret then believes it is running inside a snap, queries its own file backend
+    instead of the keyring, and `secret-tool lookup` does not find the entry (exit 1, no
+    output).
     """
     return {k: v for k, v in os.environ.items() if k != "SNAP" and not k.startswith("SNAP_")}
 
@@ -122,18 +122,18 @@ def _password(i: dict, env_name: str = "IMAP_PASSWORD") -> str:
                 capture_output=True, text=True, timeout=30, env=_host_env(),
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            raise ConfigError(f"password_command fehlgeschlagen: {exc}") from exc
+            raise ConfigError(f"password_command failed: {exc}") from exc
         password = proc.stdout.rstrip("\r\n")
         if proc.returncode != 0 or not password:
-            detail = proc.stderr.strip() or "keine Ausgabe (Eintrag nicht gefunden?)"
+            detail = proc.stderr.strip() or "no output (entry not found?)"
             raise ConfigError(
-                f"password_command fehlgeschlagen (Exit {proc.returncode}): {detail}"
+                f"password_command failed (exit {proc.returncode}): {detail}"
             )
         return password
     if i.get("password"):
         return str(i["password"])
     raise ConfigError(
-        f"Kein Passwort: {env_name} setzen oder password_command konfigurieren."
+        f"No password: set {env_name} or configure password_command."
     )
 
 
@@ -143,7 +143,7 @@ def load_raw(path: Path | None = None) -> dict:
         with open(path, "rb") as fh:
             return tomllib.load(fh)
     except FileNotFoundError as exc:
-        raise ConfigError(f"Konfigurationsdatei fehlt: {path} (siehe config.example.toml)") from exc
+        raise ConfigError(f"Configuration file missing: {path} (see config.example.toml)") from exc
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path}: {exc}") from exc
 
@@ -152,7 +152,7 @@ def load_imap_config(data: dict) -> ImapConfig:
     i = dict(data.get("imap", {}))
     for key in ("host", "username"):
         if not i.get(key):
-            raise ConfigError(f"[imap] {key} fehlt")
+            raise ConfigError(f"[imap] {key} is missing")
     return ImapConfig(
         host=i["host"],
         port=int(i.get("port", 993)),
@@ -164,22 +164,22 @@ def load_imap_config(data: dict) -> ImapConfig:
 
 
 def load_smtp_config(data: dict, imap: ImapConfig) -> SmtpConfig | None:
-    """[smtp] ist optional; ohne den Abschnitt gibt es kein Werkzeug zum Senden."""
+    """[smtp] is optional; without the section there is no tool for sending."""
     if "smtp" not in data:
         return None
     s = dict(data["smtp"])
     for key in ("host", "from"):
         if not s.get(key):
-            raise ConfigError(f"[smtp] {key} fehlt")
+            raise ConfigError(f"[smtp] {key} is missing")
     port = int(s.get("port", 465))
-    # Bewusst kein generisches SMTP_PASSWORD: das setzen auch andere Programme.
+    # Deliberately no generic SMTP_PASSWORD: other programs set that too.
     env_name = "IMAP_CLAUDE_PUSH_SMTP_PASSWORD"
     own_password = s.get("password_command") or s.get("password") or os.environ.get(env_name)
     return SmtpConfig(
         host=s["host"],
         port=port,
         username=s.get("username", imap.username),
-        # Ohne eigene Angabe gelten die IMAP-Zugangsdaten auch für SMTP.
+        # Without its own setting, SMTP uses the IMAP credentials.
         password=_password(s, env_name) if own_password else imap.password,
         sender=s["from"],
         starttls=bool(s.get("starttls", port != 465)),
