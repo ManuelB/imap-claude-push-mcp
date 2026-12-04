@@ -53,6 +53,28 @@ For other projects, register the server with an absolute path in `~/.claude.json
 "imap-mail": { "command": "uv", "args": ["run", "--project", "/path/to/imap-claude-push-mcp", "imap-claude-push"] }
 ```
 
+### Several mailboxes
+
+One server process watches one mailbox. For a second account, write a second configuration
+file with its own `state_path` and register the server again under a different name, pointing
+`IMAP_CLAUDE_PUSH_CONFIG` at that file (see `imap-mail-gmx` in `.mcp.json`):
+
+```json
+"imap-mail-gmx": {
+  "command": "uv",
+  "args": ["run", "imap-claude-push"],
+  "env": { "IMAP_CLAUDE_PUSH_CONFIG": "~/.config/imap-claude-push/gmx.toml" }
+}
+```
+
+```sh
+IMAP_CLAUDE_PUSH_CONFIG=~/.config/imap-claude-push/gmx.toml uv run imap-claude-push check
+claude --dangerously-load-development-channels server:imap-mail server:imap-mail-gmx
+```
+
+Store each password under its own keyring attribute (e.g. `service imap-claude-push-gmx`);
+`secret-tool lookup` returns only one match.
+
 A mail shows up in the session like this:
 
 ```
